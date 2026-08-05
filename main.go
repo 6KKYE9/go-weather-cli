@@ -1,97 +1,138 @@
-// go-weather-cli 是一个用 Go 编写的命令行天气查询工具（进阶版）。
+// go-weather-cli 是一个用 Go 编写的命令行天气查询工具（终极版）。
 //
-// 相比基础版，进阶版新增：
-//   - 多日天气预报（今天 / 明天 / 后天，可用 -days 控制天数）
-//   - 多城市批量查询（可同时传入多个 -city 参数）
-//   - 每日最高/最低温、天气概况
+// 在进阶版基础上新增：
+//   - 逐 3 小时精细预报（-hours 显示当天逐时段）
+//   - JSON 输出模式（-json），方便被其他程序/脚本消费
+//   - 结果导出到文件（-out 文件名）
 //
 // 数据来自免费的 wttr.in 服务（https://wttr.in），无需 API Key。
-// 适合 Go 初学者学习：HTTP 请求、JSON 解析、flag 重复参数、切片遍历、错误处理。
+// 适合 Go 初学者学习：HTTP 请求、JSON 解析、flag 参数、切片遍历、
+// 结构体与 JSON 互转（Marshal/Unmarshal）、文件写入。
 package main
 
 import (
-	"encoding/json" // 解析 wttr.in 返回的 JSON
-	"flag"          // 解析命令行参数
+	"encoding/json" // JSON 解析与生成
+	"flag"          // 命令行参数
 	"fmt"           // 格式化输出
 	"io"            // 读取 HTTP 响应体
-	"net/http"      // 发起 HTTP 请求
+	"net/http"      // HTTP 请求
 	"net/url"       // 城市名 URL 编码
-	"os"            // 退出程序、读取参数
+	"os"            // 退出、写文件
 	"strings"       // 字符串处理
 	"time"          // HTTP 超时
 )
 
-// weatherResponse 对应 wttr.in JSON 接口（format=j1）中我们关心的字段。
+// ---------- 数据结构 ----------
+
+// weatherResponse 对应 wttr.in JSON 接口（format=j1）中关心的字段。
 type weatherResponse struct {
 	CurrentCondition []struct {
-		TempC       string `json:"temp_C"`       // 当前摄氏温度
-		TempF       string `json:"temp_F"`       // 当前华氏温度
-		FeelsLikeC  string `json:"FeelsLikeC"`   // 体感温度
-		Humidity    string `json:"humidity"`     // 湿度
+		TempC       string `json:"temp_C"`
+		TempF       string `json:"temp_F"`
+		FeelsLikeC  string `json:"FeelsLikeC"`
+		Humidity    string `json:"humidity"`
 		WeatherDesc []struct {
-			Value string `json:"value"` // 天气描述
+			Value string `json:"value"`
 		} `json:"weatherDesc"`
-		WindSpeedKmph string `json:"windspeedKmph"` // 风速
+		WindSpeedKmph string `json:"windspeedKmph"`
 	} `json:"current_condition"`
 
 	NearestArea []struct {
 		AreaName []struct {
-			Value string `json:"value"` // 匹配到的真实城市名
+			Value string `json:"value"`
 		} `json:"areaName"`
 	} `json:"nearest_area"`
 
-	// Weather 是未来几天的预报数组（下标 0=今天，1=明天，2=后天…）。
+	// Weather 是未来几天预报；Weather[0].Hourly 是当天逐 3 小时数据。
 	Weather []struct {
-		Date        string `json:"date"`        // 日期，如 "2026-08-05"
-		MaxtempC    string `json:"maxtempC"`    // 当日最高温
-		MintempC    string `json:"mintempC"`    // 当日最低温
-		Hourly      []struct {
-			Time        string `json:"time"`        // 时段，如 "0","300","600"...（每 3 小时）
-			TempC       string `json:"tempC"`       // 该时段温度
+		Date     string `json:"date"`
+		MaxtempC string `json:"maxtempC"`
+		MintempC string `json:"mintempC"`
+		Hourly   []struct {
+			Time        string `json:"time"` // "0","300","600"...900...表示 UTC 时段
+			TempC       string `json:"tempC"`
 			WeatherDesc []struct {
-				Value string `json:"value"` // 该时段天气描述
+				Value string `json:"value"`
 			} `json:"weatherDesc"`
 		} `json:"hourly"`
 	} `json:"weather"`
 }
 
-// dayLabels 按下标给出“今天/明天/后天/大后天”的中文标签。
-var dayLabels = []string{"今天", "明天", "后天", "大后天"}
+// 给 JSON 模式用的精简输出结构（只暴露关键字段，便于消费）。
+type cityReport struct {
+	City        string `json:"city"`
+	Current     currentReport `json:"current"`
+	Forecast    []dayReport   `json:"forecast"`
+	HourlyToday []hourReport  `json:"hourly_today,omitempty"`
+}
+
+type currentReport struct {
+	Desc      string `json:"desc"`
+	TempC     string `json:"temp_c"`
+	FeelsLike string `json:"feels_like_c"`
+	Humidity  string `json:"humidity"`
+	WindKmph  string `json:"wind_kmph"`
+}
+
+type dayReport struct {
+	Label string `json:"label"`
+	Date  string `json:"date"`
+	Desc  string `json:"desc"`
+	MinC  string `json:"min_c"`
+	MaxC  string `json:"max_c"`
+}
+
+type hourReport struct {
+	Time  string `json:"time"` // 本地时段，如 "00:00"
+	TempC string `json:"temp_c"`
+	Desc  string `json:"desc"`
+}
+
+// ---------- 查询 ----------
 
 // queryWeather 向 wttr.in 发起请求并解析天气数据。
+// 内置最多 3 次重试，规避偶发的网络连接中断。
 func queryWeather(city string) (*weatherResponse, error) {
 	encodedCity := url.QueryEscape(city)
 	apiURL := fmt.Sprintf("https://wttr.in/%s?format=j1", encodedCity)
 
 	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(apiURL)
-	if err != nil {
-		return nil, fmt.Errorf("请求天气服务失败: %w", err)
-	}
-	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("读取响应失败: %w", err)
+	const maxRetry = 3
+	var lastErr error
+	for attempt := 1; attempt <= maxRetry; attempt++ {
+		resp, err := client.Get(apiURL)
+		if err != nil {
+			lastErr = fmt.Errorf("请求天气服务失败: %w", err)
+			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond) // 退避后重试
+			continue
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close() // 立即关闭，避免重试时资源堆积
+		if err != nil {
+			lastErr = fmt.Errorf("读取响应失败: %w", err)
+			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("天气服务返回错误状态码 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		var w weatherResponse
+		if err := json.Unmarshal(body, &w); err != nil {
+			return nil, fmt.Errorf("解析天气数据失败: %w", err)
+		}
+		if len(w.CurrentCondition) == 0 {
+			return nil, fmt.Errorf("未找到 %q 的天气数据，请检查城市名是否正确", city)
+		}
+		return &w, nil
 	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("天气服务返回错误状态码 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	var w weatherResponse
-	if err := json.Unmarshal(body, &w); err != nil {
-		return nil, fmt.Errorf("解析天气数据失败: %w", err)
-	}
-
-	if len(w.CurrentCondition) == 0 {
-		return nil, fmt.Errorf("未找到 %q 的天气数据，请检查城市名是否正确", city)
-	}
-
-	return &w, nil
+	return nil, lastErr
 }
 
-// matchedCityName 返回 wttr.in 实际匹配到的城市名。
+// ---------- 辅助函数 ----------
+
+var dayLabels = []string{"今天", "明天", "后天", "大后天"}
+
 func matchedCityName(w *weatherResponse, fallback string) string {
 	if len(w.NearestArea) > 0 && len(w.NearestArea[0].AreaName) > 0 {
 		return w.NearestArea[0].AreaName[0].Value
@@ -99,7 +140,6 @@ func matchedCityName(w *weatherResponse, fallback string) string {
 	return fallback
 }
 
-// descOf 取天气描述数组里的第一个值。
 func descOf(descs []struct{ Value string `json:"value"` }) string {
 	if len(descs) > 0 {
 		return descs[0].Value
@@ -107,7 +147,6 @@ func descOf(descs []struct{ Value string `json:"value"` }) string {
 	return "-"
 }
 
-// dayLabel 根据下标返回“今天/明天/后天…”标签，超出范围用日期代替。
 func dayLabel(i int, date string) string {
 	if i >= 0 && i < len(dayLabels) {
 		return dayLabels[i]
@@ -115,87 +154,15 @@ func dayLabel(i int, date string) string {
 	return date
 }
 
-// printCurrent 打印当前实时天气。
-func printCurrent(city string, w *weatherResponse) {
-	c := w.CurrentCondition[0]
-	fmt.Printf("【当前实况】 %s  %s  %s°C（体感 %s°C）  湿度 %s%%  风速 %s km/h\n",
-		matchedCityName(w, city), descOf(c.WeatherDesc), c.TempC, c.FeelsLikeC, c.Humidity, c.WindSpeedKmph)
+// localHour 把 wttr.in 的 UTC 时段（如 "300"=03:00）转换成带"+8"提示的字符串。
+// 注：wttr.in 的 time 字段为 UTC，这里简单加 8 小时并取模 24 近似北京时间。
+func localHour(utc string) string {
+	h := 0
+	fmt.Sscanf(utc, "%d", &h)
+	h = (h/100 + 8) % 24
+	return fmt.Sprintf("%02d:00", h)
 }
 
-// printForecast 打印未来 days 天的预报。
-func printForecast(city string, w *weatherResponse, days int) {
-	if len(w.Weather) == 0 {
-		return
-	}
-	fmt.Println("【未来天气预报】")
-	for i := 0; i < days && i < len(w.Weather); i++ {
-		d := w.Weather[i]
-		label := dayLabel(i, d.Date)
-		midDesc := descOf(d.Hourly[midHourlyIndex(d)].WeatherDesc)
-		fmt.Printf("  %s (%s): %s  %s°C ~ %s°C\n",
-			label, d.Date, midDesc, d.MintempC, d.MaxtempC)
-	}
-}
-
-// midHourlyIndex 取当天“中午前后”的时段索引，用于概况描述（找不到就取第一个）。
-func midHourlyIndex(d struct {
-	Date        string `json:"date"`
-	MaxtempC    string `json:"maxtempC"`
-	MintempC    string `json:"mintempC"`
-	Hourly      []struct {
-		Time        string `json:"time"`
-		TempC       string `json:"tempC"`
-		WeatherDesc []struct {
-			Value string `json:"value"`
-		} `json:"weatherDesc"`
-	} `json:"hourly"`
-}) int {
-	for i, h := range d.Hourly {
-		if h.Time == "1200" || h.Time == "900" {
-			return i
-		}
-	}
-	if len(d.Hourly) > 0 {
-		return 0
-	}
-	return 0
-}
-
-func main() {
-	// 支持多个 -city 参数：go run . -city 北京 -city 上海
-	cities := flag.String("city", "Beijing", "要查询的城市（可多次传入，如 -city 北京 -city 上海）")
-	days := flag.Int("days", 3, "预报天数：1=仅今天, 2=今天+明天, 3=今天+明天+后天")
-	flag.Parse()
-
-	// flag 不支持原生多值，这里按逗号拆分 -city，兼容 "北京,上海" 写法。
-	cityList := splitCities(*cities)
-	if len(cityList) == 0 {
-		fmt.Fprintln(os.Stderr, "错误：城市名不能为空。使用 -city 指定，例如 -city 上海")
-		os.Exit(1)
-	}
-
-	// 限制 days 在 1~3。
-	if *days < 1 {
-		*days = 1
-	}
-	if *days > 3 {
-		*days = 3
-	}
-
-	for _, city := range cityList {
-		fmt.Println("------------------------------------------------------")
-		w, err := queryWeather(city)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "查询 %q 失败: %v\n", city, err)
-			continue
-		}
-		printCurrent(city, w)
-		printForecast(city, w, *days)
-	}
-	fmt.Println("------------------------------------------------------")
-}
-
-// splitCities 把 -city 参数按逗号/空格拆分成多个城市。
 func splitCities(s string) []string {
 	var out []string
 	for _, part := range strings.FieldsFunc(s, func(r rune) bool {
@@ -206,4 +173,138 @@ func splitCities(s string) []string {
 		}
 	}
 	return out
+}
+
+// buildReport 把原始响应转换成给 JSON 模式用的精简结构。
+func buildReport(city string, w *weatherResponse, days, hours int) cityReport {
+	c := w.CurrentCondition[0]
+	r := cityReport{
+		City: matchedCityName(w, city),
+		Current: currentReport{
+			Desc:      descOf(c.WeatherDesc),
+			TempC:     c.TempC,
+			FeelsLike: c.FeelsLikeC,
+			Humidity:  c.Humidity,
+			WindKmph:  c.WindSpeedKmph,
+		},
+	}
+	for i := 0; i < days && i < len(w.Weather); i++ {
+		d := w.Weather[i]
+		mid := 0
+		for j, hh := range d.Hourly {
+			if hh.Time == "1200" || hh.Time == "900" {
+				mid = j
+			}
+		}
+		r.Forecast = append(r.Forecast, dayReport{
+			Label: dayLabel(i, d.Date),
+			Date:  d.Date,
+			Desc:  descOf(d.Hourly[mid].WeatherDesc),
+			MinC:  d.MintempC,
+			MaxC:  d.MaxtempC,
+		})
+	}
+	if hours > 0 && len(w.Weather) > 0 {
+		for i, hh := range w.Weather[0].Hourly {
+			if i >= hours {
+				break
+			}
+			r.HourlyToday = append(r.HourlyToday, hourReport{
+				Time:  localHour(hh.Time),
+				TempC: hh.TempC,
+				Desc:  descOf(hh.WeatherDesc),
+			})
+		}
+	}
+	return r
+}
+
+// ---------- 输出 ----------
+
+func printHuman(report cityReport) {
+	fmt.Printf("【当前实况】 %s  %s  %s°C（体感 %s°C）  湿度 %s%%  风速 %s km/h\n",
+		report.City, report.Current.Desc, report.Current.TempC,
+		report.Current.FeelsLike, report.Current.Humidity, report.Current.WindKmph)
+	if len(report.HourlyToday) > 0 {
+		fmt.Println("【今日逐 3 小时预报】")
+		for _, h := range report.HourlyToday {
+			fmt.Printf("  %s  %s°C  %s\n", h.Time, h.TempC, h.Desc)
+		}
+	}
+	if len(report.Forecast) > 0 {
+		fmt.Println("【未来天气预报】")
+		for _, d := range report.Forecast {
+			fmt.Printf("  %s (%s): %s  %s°C ~ %s°C\n", d.Label, d.Date, d.Desc, d.MinC, d.MaxC)
+		}
+	}
+}
+
+func printJSON(reports []cityReport) error {
+	data, err := json.MarshalIndent(reports, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(data))
+	return nil
+}
+
+// ---------- 主流程 ----------
+
+func main() {
+	cities := flag.String("city", "Beijing", "要查询的城市（可逗号/空格分隔多个）")
+	days := flag.Int("days", 3, "预报天数 1~3")
+	hours := flag.Int("hours", 0, "显示今天逐 3 小时预报条数（0=不显示）")
+	asJSON := flag.Bool("json", false, "以 JSON 格式输出（便于程序消费）")
+	out := flag.String("out", "", "把结果写入指定文件（如 result.json），不写则只打印")
+	flag.Parse()
+
+	cityList := splitCities(*cities)
+	if len(cityList) == 0 {
+		fmt.Fprintln(os.Stderr, "错误：城市名不能为空。使用 -city 指定，例如 -city 上海")
+		os.Exit(1)
+	}
+	if *days < 1 {
+		*days = 1
+	}
+	if *days > 3 {
+		*days = 3
+	}
+
+	var reports []cityReport
+	for _, city := range cityList {
+		fmt.Println("------------------------------------------------------")
+		w, err := queryWeather(city)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "查询 %q 失败: %v\n", city, err)
+			continue
+		}
+		rep := buildReport(city, w, *days, *hours)
+		reports = append(reports, rep)
+		if !*asJSON {
+			printHuman(rep)
+		}
+	}
+	fmt.Println("------------------------------------------------------")
+
+	// JSON 模式：所有城市结果一次性输出。
+	if *asJSON {
+		if err := printJSON(reports); err != nil {
+			fmt.Fprintf(os.Stderr, "生成 JSON 失败: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
+	// 导出到文件（JSON 模式更易被消费，这里始终导出 JSON）。
+	if *out != "" {
+		data, err := json.MarshalIndent(reports, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "导出失败: %v\n", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(*out, data, 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "写文件失败: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("已导出 %d 个城市的结果到 %s\n", len(reports), *out)
+	}
 }
