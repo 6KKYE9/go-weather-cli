@@ -1,33 +1,46 @@
 # go-weather-cli
 
-一个用 Go 编写的**命令行天气查询工具（终极版）**。
+一个用 Go 编写的**天气工具（界面版 + 命令行版）**。
 
-无需 API Key，数据来自免费的 [wttr.in](https://wttr.in) 服务。
+- 🖥 **界面版（Web UI）**：浏览器打开即可查询，带历史天气表格
+- 💻 **命令行版**：当前天气、多日预报、逐 3 小时、JSON 输出、文件导出
+- 📅 **历史天气**：查询过去任意日期（Open-Meteo 免费接口，无需 Key）
 
-## 功能一览（终极版）
+所有功能均为**纯 Go 标准库**实现，不需要任何 C 编译器（如 gcc/MinGW），开箱即跑。
 
-- 🌤 多日天气预报（今天 / 明天 / 后天，`-days` 控制）
-- 🕐 **逐 3 小时精细预报**（`-hours` 显示今天各时段，近似北京时间）
-- 🏙 多城市批量查询（逗号/空格分隔）
-- 📦 **JSON 输出模式**（`-json`，便于脚本/其他程序消费）
-- 💾 **结果导出到文件**（`-out`）
-- 🌡 当前实况：温度、体感、湿度、风速
-- ⏱ 自动超时保护，网络异常时给出友好提示
+## 数据来源
+
+| 功能 | 接口 | 是否需要 Key |
+| ---- | ---- | ---- |
+| 当前/预报天气 | wttr.in | 否 |
+| 城市转坐标 | Open-Meteo Geocoding | 否 |
+| 历史天气 | Open-Meteo Archive | 否 |
 
 ## 环境要求
 
 - Go 1.21 及以上（本项目用 Go 1.26 开发）
-- 可访问互联网（需能访问 wttr.in）
+- 可访问互联网
 
 ## 使用方法
 
-### 直接运行（需要 Go 环境）
+### 1. 界面版（推荐，带图形界面）
 
 ```bash
-# 默认城市 Beijing，3 天预报
-go run .
+go run . -mode web
+# 或编译后运行
+go build -o weather.exe .
+./weather.exe -mode web
+```
 
-# 多城市 + 今天逐 3 小时预报（显示前 4 个时段）
+启动后打开浏览器访问 **http://localhost:8080**，输入城市与日期范围即可查询历史天气。
+
+### 2. 命令行版
+
+```bash
+# 当前天气 + 3 天预报（默认城市 Beijing）
+go run . -mode cli
+
+# 多城市 + 今天逐 3 小时预报
 go run . -city 北京,上海 -days 3 -hours 4
 
 # JSON 模式
@@ -37,79 +50,40 @@ go run . -city 北京 -json
 go run . -city 北京,上海 -out result.json
 ```
 
-### 编译为可执行文件
-
-```bash
-go build -o weather.exe .
-./weather.exe -city 北京 -days 2 -hours 8
-```
-
 ## 命令行参数
 
-| 参数     | 说明                                            | 默认值    |
-| -------- | ----------------------------------------------- | --------- |
-| `-city`  | 查询城市，逗号/空格分隔多个，如 `北京,上海`      | `Beijing` |
-| `-days`  | 预报天数：1~3                                    | `3`       |
-| `-hours` | 显示今天逐 3 小时预报条数（0=不显示）            | `0`       |
-| `-json`  | 以 JSON 格式输出（便于程序消费）                 | `false`   |
-| `-out`   | 把结果写入指定文件（始终为 JSON 格式）           | 空        |
-
-## 输出示例
-
-人类可读模式：
-```
-------------------------------------------------------
-【当前实况】 Beijing  Sunny  31°C（体感 36°C）  湿度 60%  风速 5 km/h
-【今日逐 3 小时预报】
-  08:00  30°C  Sunny
-  11:00  33°C  Sunny
-  14:00  35°C  Sunny
-  17:00  34°C  Sunny
-【未来天气预报】
-  今天 (2026-08-05): Sunny  25°C ~ 36°C
-  明天 (2026-08-06): Smoky haze  27°C ~ 37°C
-  后天 (2026-08-07): Patchy rain nearby  24°C ~ 31°C
-------------------------------------------------------
-```
-
-JSON 模式（`-json`）示例：
-```json
-[
-  {
-    "city": "Beijing",
-    "current": { "desc": "Sunny", "temp_c": "31", "feels_like_c": "36", "humidity": "60", "wind_kmph": "5" },
-    "forecast": [
-      { "label": "今天", "date": "2026-08-05", "desc": "Sunny", "min_c": "25", "max_c": "36" }
-    ],
-    "hourly_today": [
-      { "time": "08:00", "temp_c": "30", "desc": "Sunny" }
-    ]
-  }
-]
-```
+| 参数 | 说明 | 默认 |
+| ---- | ---- | ---- |
+| `-mode` | 运行模式：`cli`=命令行, `web`=网页界面 | `cli` |
+| `-city` | 查询城市，逗号/空格分隔多个 | `Beijing` |
+| `-days` | 预报天数 1~3 | `3` |
+| `-hours` | 显示今天逐 3 小时预报条数（0=不显示） | `0` |
+| `-json` | 以 JSON 格式输出 | `false` |
+| `-out` | 把结果写入指定文件（JSON 格式） | 空 |
 
 ## 项目结构
 
 ```
 go-weather-cli/
-├── go.mod     # Go 模块定义
-├── main.go    # 主程序：查询 + 多日/逐时预报 + JSON/文件输出
-├── README.md  # 项目说明
-└── .gitignore # 忽略编译产物
+├── go.mod      # Go 模块（仅标准库）
+├── main.go     # 命令行版主逻辑 + 模式分发
+├── history.go  # 历史天气数据层（Open-Meteo）
+├── server.go   # Web 界面（net/http + 内联前端）
+├── README.md   # 项目说明
+└── .gitignore  # 忽略编译产物
 ```
 
 ## 代码讲解（给初学者）
 
-- `weatherResponse` / `cityReport`：JSON 解析用 `json` 标签；输出用独立的精简结构，避免暴露无用字段。
-- `json.MarshalIndent`：把结构体转成格式化 JSON 字符串。
-- `os.WriteFile`：把结果写入文件（权限 `0644`）。
-- `localHour`：wttr.in 的时段是 UTC，简单 +8 近似北京时间。
-- `buildReport`：把原始 API 响应「裁剪」成对外友好的结构，核心解耦思路。
+- **历史天气**：`history.go` 先用 Geocoding API 把城市名变成经纬度，再查 Archive API。
+- **Web 界面**：`server.go` 用 `net/http` 起服务，`/` 返回内联 HTML 页面，`/api/history` 返回 JSON。
+- **模式分发**：`main()` 用 `-mode` 决定走 CLI 还是启动 Web 服务。
+- **纯标准库**：本项目刻意不引入 GUI 框架（如 Fyne 需要 C 编译器），用浏览器做界面，零额外依赖。
 
 ## 常见问题
 
-**Q: 提示“请求天气服务失败”？**
-A: 检查网络是否能访问 wttr.in，或稍后重试。
+**Q: 界面版打不开？**
+A: 确认运行了 `-mode web`，且浏览器访问 http://localhost:8080；端口被占用可改 `server.go` 里的 `:8080`。
 
-**Q: 逐小时时间是 UTC 还是北京时间？**
-A: 程序已按 +8 小时近似转换为北京时间显示（受 wttr.in 数据限制，为近似值）。
+**Q: 历史天气查不了太早的日期？**
+A: Open-Meteo Archive 一般提供约 1940 年至今的数据，过老日期可能无数据。

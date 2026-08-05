@@ -251,12 +251,23 @@ func printJSON(reports []cityReport) error {
 // ---------- 主流程 ----------
 
 func main() {
+	mode := flag.String("mode", "cli", "运行模式：cli=命令行, web=网页界面")
 	cities := flag.String("city", "Beijing", "要查询的城市（可逗号/空格分隔多个）")
 	days := flag.Int("days", 3, "预报天数 1~3")
 	hours := flag.Int("hours", 0, "显示今天逐 3 小时预报条数（0=不显示）")
 	asJSON := flag.Bool("json", false, "以 JSON 格式输出（便于程序消费）")
 	out := flag.String("out", "", "把结果写入指定文件（如 result.json），不写则只打印")
 	flag.Parse()
+
+	// web 模式：启动图形化网页界面（纯标准库，无需 C 编译器）。
+	if *mode == "web" {
+		addr := ":8080"
+		if err := StartServer(addr); err != nil {
+			fmt.Fprintf(os.Stderr, "启动 Web 服务失败: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	cityList := splitCities(*cities)
 	if len(cityList) == 0 {
