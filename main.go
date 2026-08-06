@@ -259,16 +259,22 @@ func buildReport(city string, w *weatherResponse, days, hours, tzOffset int) cit
 	}
 	for i := 0; i < days && i < len(w.Weather); i++ {
 		d := w.Weather[i]
-		mid := 0
-		for j, hh := range d.Hourly {
-			if hh.Time == "1200" || hh.Time == "900" {
-				mid = j
+		// 取正午前后的时段代表当天天气；Hourly 可能为空（接口偶尔只给温度不给时段），
+		// 这种情况下不能索引取值，否则会越界 panic，退化成 "-" 即可。
+		desc := "-"
+		if len(d.Hourly) > 0 {
+			mid := 0
+			for j, hh := range d.Hourly {
+				if hh.Time == "1200" || hh.Time == "900" {
+					mid = j
+				}
 			}
+			desc = descOf(d.Hourly[mid].WeatherDesc)
 		}
 		r.Forecast = append(r.Forecast, dayReport{
 			Label: dayLabel(i, d.Date),
 			Date:  d.Date,
-			Desc:  descOf(d.Hourly[mid].WeatherDesc),
+			Desc:  desc,
 			MinC:  d.MintempC,
 			MaxC:  d.MaxtempC,
 		})
@@ -317,6 +323,76 @@ func printJSON(reports []cityReport) error {
 	return nil
 }
 
+// historyOutput 是 -from/-to 历史模式的输出结构。
+type historyOutput struct {
+	City   string         `json:"city"`
+	TZ     string         `json:"timezone,omitempty"`
+	Points []HistoryPoint `json:"points"`
+	Stats  HistoryStats   `json:"stats"`
+}
+
+// runHistory 查询若干城市的历史天气并输出（文本或 JSON）。
+// 单个城市失败不影响其他城市，全部失败才返回错误。
+func runHistory(cities []string, start, end string, asJSON bool, outPath string) error {
+	if len(cities) == 0 {
+		return fmt.Errorf("错误：城市名不能为空")
+	}
+	if err := validateRange(start, end); err != nil {
+		return err
+	}
+
+	var results []historyOutput
+	for _, city := range cities {
+		points, name, tz, err := fetchHistory(city, start, end)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "查询 %q 历史天气失败: %v\n", city, err)
+			continue
+		}
+		res := historyOutput{City: name, TZ: tz, Points: points, Stats: summarize(points)}
+		results = append(results, res)
+		if !asJSON {
+			printHistory(res)
+		}
+	}
+	if len(results) == 0 {
+		return fmt.Errorf("所有城市的历史天气查询均失败")
+	}
+
+	if asJSON {
+		data, err := json.MarshalIndent(results, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(data))
+	}
+	if outPath != "" {
+		data, err := json.MarshalIndent(results, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(outPath, data, 0644); err != nil {
+			return fmt.Errorf("写文件失败: %w", err)
+		}
+		fmt.Printf("已导出 %d 个城市的历史数据到 %s\n", len(results), outPath)
+	}
+	return nil
+}
+
+func printHistory(h historyOutput) {
+	fmt.Printf("【历史天气】%s", h.City)
+	if h.TZ != "" {
+		fmt.Printf("  (时区 %s)", h.TZ)
+	}
+	fmt.Println()
+	for _, p := range h.Points {
+		fmt.Printf("  %s  %.1f°C ~ %.1f°C  均温 %.1f°C  降水 %.1fmm\n",
+			p.Date, p.TempMin, p.TempMax, p.TempMean, p.Precip)
+	}
+	s := h.Stats
+	fmt.Printf("【汇总】%d 天  最高 %.1f°C(%s)  最低 %.1f°C(%s)  平均 %.1f°C  总降水 %.1fmm  雨天 %d 天\n",
+		s.Days, s.MaxTemp, s.MaxTempDate, s.MinTemp, s.MinTempDate, s.AvgMean, s.TotalPrecip, s.RainyDays)
+}
+
 // ---------- 主流程 ----------
 
 func main() {
@@ -327,7 +403,22 @@ func main() {
 	asJSON := flag.Bool("json", false, "以 JSON 格式输出（便于程序消费）")
 	out := flag.String("out", "", "把结果写入指定文件（如 result.json），不写则只打印")
 	demo := flag.Bool("demo", false, "离线演示模式：用内置样例数据，不联网也能跑通完整流程")
+	histStart := flag.String("from", "", "历史天气开始日期 YYYY-MM-DD（与 -to 一起用）")
+	histEnd := flag.String("to", "", "历史天气结束日期 YYYY-MM-DD")
 	flag.Parse()
+
+	// 历史天气模式：之前只有网页版能查，命令行没有入口，这里补上。
+	if *histStart != "" || *histEnd != "" {
+		if *histStart == "" || *histEnd == "" {
+			fmt.Fprintln(os.Stderr, "错误：-from 和 -to 需要同时指定")
+			os.Exit(1)
+		}
+		if err := runHistory(splitCities(*cities), *histStart, *histEnd, *asJSON, *out); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	// web 模式：启动图形化网页界面（纯标准库，无需 C 编译器）。
 	if *mode == "web" {

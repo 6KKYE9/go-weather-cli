@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 )
@@ -126,5 +128,83 @@ func TestBuildReportDaysClamp(t *testing.T) {
 	}
 	if rep := buildReport("上海", w, 0, 0, 8); len(rep.Forecast) != 0 {
 		t.Fatalf("days=0 应返回 0 条预报, got %d", len(rep.Forecast))
+	}
+}
+
+// 回归测试：某天的 hourly 为空数组时，buildReport 曾按下标 0 取值导致 panic。
+func TestBuildReportEmptyHourly(t *testing.T) {
+	raw := `{
+  "current_condition": [{"temp_C":"26","FeelsLikeC":"28","humidity":"65","weatherDesc":[{"value":"晴"}],"windspeedKmph":"12"}],
+  "nearest_area": [{"areaName":[{"value":"测试市"}]}],
+  "weather": [{"date":"2026-08-06","mintempC":"24","maxtempC":"31","hourly":[]}]
+}`
+	var w weatherResponse
+	if err := json.Unmarshal([]byte(raw), &w); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	rep := buildReport("测试市", &w, 3, 0, 8)
+	if len(rep.Forecast) != 1 {
+		t.Fatalf("应有 1 天预报, got %d", len(rep.Forecast))
+	}
+	if rep.Forecast[0].Desc != "-" {
+		t.Fatalf("无 hourly 时描述应退化为 -, got %q", rep.Forecast[0].Desc)
+	}
+	if rep.Forecast[0].MaxC != "31" {
+		t.Fatalf("最高温应仍为 31, got %q", rep.Forecast[0].MaxC)
+	}
+}
+
+// 回归测试：Archive 接口各数组长度不一致时不应越界 panic。
+func TestBuildHistoryPointsRaggedArrays(t *testing.T) {
+	var a archiveResult
+	a.Daily.Time = []string{"2026-07-01", "2026-07-02", "2026-07-03"}
+	a.Daily.TempMax = []float64{30, 31} // 故意比 Time 短
+	a.Daily.TempMin = []float64{20}
+	a.Daily.TempMean = nil
+	a.Daily.PrecipSum = []float64{1.5, 0, 2.0}
+
+	pts := buildHistoryPoints(&a)
+	if len(pts) != 3 {
+		t.Fatalf("应按 Time 长度产出 3 条, got %d", len(pts))
+	}
+	if pts[2].TempMax != 0 || pts[1].TempMin != 0 || pts[0].TempMean != 0 {
+		t.Fatalf("缺失字段应留 0, got %+v", pts)
+	}
+	if pts[0].TempMax != 30 || pts[2].Precip != 2.0 {
+		t.Fatalf("已有字段应正确填充, got %+v", pts)
+	}
+}
+
+func TestSummarize(t *testing.T) {
+	pts := []HistoryPoint{
+		{Date: "2026-07-01", TempMax: 30, TempMin: 20, TempMean: 25, Precip: 0},
+		{Date: "2026-07-02", TempMax: 35, TempMin: 24, TempMean: 29, Precip: 5.2},
+		{Date: "2026-07-03", TempMax: 28, TempMin: 18, TempMean: 23, Precip: 0.05},
+	}
+	s := summarize(pts)
+	if s.Days != 3 {
+		t.Fatalf("天数应为 3, got %d", s.Days)
+	}
+	if s.MaxTemp != 35 || s.MaxTempDate != "2026-07-02" {
+		t.Fatalf("最高温应为 35(07-02), got %.1f(%s)", s.MaxTemp, s.MaxTempDate)
+	}
+	if s.MinTemp != 18 || s.MinTempDate != "2026-07-03" {
+		t.Fatalf("最低温应为 18(07-03), got %.1f(%s)", s.MinTemp, s.MinTempDate)
+	}
+	if math.Abs(s.AvgMean-25.6666) > 0.01 {
+		t.Fatalf("平均气温应约 25.67, got %.4f", s.AvgMean)
+	}
+	if math.Abs(s.TotalPrecip-5.25) > 0.001 {
+		t.Fatalf("总降水应为 5.25, got %.3f", s.TotalPrecip)
+	}
+	// 0.05mm 属痕量，不计入雨天
+	if s.RainyDays != 1 {
+		t.Fatalf("雨天应为 1 天, got %d", s.RainyDays)
+	}
+}
+
+func TestSummarizeEmpty(t *testing.T) {
+	if s := summarize(nil); s.Days != 0 {
+		t.Fatalf("空输入应返回零值, got %+v", s)
 	}
 }

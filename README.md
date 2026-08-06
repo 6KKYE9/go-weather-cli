@@ -49,6 +49,19 @@ go run . -city 北京 -json
 
 # 导出结果到文件
 go run . -city 北京,上海 -out result.json
+
+# 历史天气 + 区间汇总（原来只有网页版能查）
+go run . -city 北京 -from 2026-07-01 -to 2026-07-05
+go run . -city 北京,上海 -from 2026-07-01 -to 2026-07-05 -json -out hist.json
+```
+
+历史模式的输出末尾会附一行汇总：
+
+```text
+【历史天气】北京, 中国  (时区 Asia/Shanghai)
+  2026-07-01  21.5°C ~ 31.1°C  均温 26.5°C  降水 0.3mm
+  ...
+【汇总】3 天  最高 38.0°C(2026-07-03)  最低 21.5°C(2026-07-01)  平均 29.0°C  总降水 2.8mm  雨天 3 天
 ```
 
 ## 命令行参数
@@ -59,6 +72,8 @@ go run . -city 北京,上海 -out result.json
 | `-city` | 查询城市，逗号/空格分隔多个 | `Beijing` |
 | `-days` | 预报天数 1~3 | `3` |
 | `-hours` | 显示今天逐 3 小时预报条数（0=不显示） | `0` |
+| `-from` | 历史天气开始日期 `YYYY-MM-DD`（须与 `-to` 同用） | 空 |
+| `-to` | 历史天气结束日期 `YYYY-MM-DD` | 空 |
 | `-json` | 以 JSON 格式输出 | `false` |
 | `-out` | 把结果写入指定文件（JSON 格式） | 空 |
 
@@ -70,6 +85,12 @@ go run . -city 北京,上海 -out result.json
 - 模式分发：`main()` 用 `-mode` 决定走 CLI 还是启动 Web 服务。
 - 没引入 GUI 框架（如 Fyne 需要 C 编译器），用浏览器做界面，少一层依赖。
 
+## 几处已修的坑
+
+- **空 `hourly` 导致崩溃**：`buildReport` 原来直接取 `d.Hourly[mid]` 当天气描述。wttr.in 偶尔某天只给温度不给时段，`hourly` 为空数组，这时索引 0 会 panic 退出。现在先判长度，取不到就显示 `-`。
+- **历史数据数组不等长导致崩溃**：Archive 接口是"列式"返回（`time`/`temperature_2m_max`/... 各一个数组），原代码按 `len(time)` 去索引其他数组。一旦某个数组更短就越界 panic。现在每个数组单独判长度，缺失留 0。
+- **历史天气时区错误**：Archive 请求没带 `timezone` 参数，接口默认按 GMT 返回，连"每天"的边界都是按 GMT 切的。北京 7-01 的最低温因此从 21.5°C 被算成 24.2°C。现在带上 `timezone=auto`，接口按经纬度返回当地时区（北京为 `Asia/Shanghai`）。
+
 ## 测试
 
 命令行版的核心纯函数（时段换算、城市拆分、描述取值、报告构建）带 `weather_test.go`：
@@ -78,7 +99,8 @@ go run . -city 北京,上海 -out result.json
 go test ./...
 ```
 
-涵盖 `localHour`（UTC→本地近似）、`splitCities`（中英文/多分隔符）、`descOf`、`buildReport`（演示数据天数/逐小时条数钳制）等。
+涵盖 `localHour`（UTC→本地近似）、`splitCities`（中英文/多分隔符）、`descOf`、`buildReport`（演示数据天数/逐小时条数钳制）、`summarize`（区间汇总）等，
+并为上面两个 panic 各留了一条回归测试（`TestBuildReportEmptyHourly`、`TestBuildHistoryPointsRaggedArrays`）。
 
 ## 常见问题
 

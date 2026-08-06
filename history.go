@@ -97,8 +97,10 @@ func fetchHistory(city, start, end string) ([]HistoryPoint, string, string, erro
 		return nil, "", "", err
 	}
 
+	// timezone=auto 让接口按经纬度返回当地时区，否则一律返回 GMT，
+	// 日界线也会按 GMT 切分，导致"某天"的数据和当地日历错位。
 	api := fmt.Sprintf(
-		"https://archive-api.open-meteo.com/v1/archive?latitude=%f&longitude=%f&start_date=%s&end_date=%s&daily=temperature_2m_max,temperature_2m_min,temperature_2m_mean,precipitation_sum",
+		"https://archive-api.open-meteo.com/v1/archive?latitude=%f&longitude=%f&start_date=%s&end_date=%s&daily=temperature_2m_max,temperature_2m_min,temperature_2m_mean,precipitation_sum&timezone=auto",
 		lat, lon, start, end)
 
 	body, err := httpGetRetry(api, 3)
@@ -114,18 +116,72 @@ func fetchHistory(city, start, end string) ([]HistoryPoint, string, string, erro
 		return nil, name, a.Timezone, fmt.Errorf("该日期范围内没有历史天气数据（可能接口未覆盖）")
 	}
 
+	return buildHistoryPoints(&a), name, a.Timezone, nil
+}
+
+// buildHistoryPoints 把 Archive 接口的"列式"数据转成一行行记录。
+// 接口各数组理论上等长，但实测偶尔会缺项；这里对每个数组单独做长度检查，
+// 缺失的字段留 0 而不是直接按 Time 的长度硬索引（那样会越界 panic）。
+func buildHistoryPoints(a *archiveResult) []HistoryPoint {
 	n := len(a.Daily.Time)
 	points := make([]HistoryPoint, 0, n)
+	at := func(s []float64, i int) float64 {
+		if i < len(s) {
+			return s[i]
+		}
+		return 0
+	}
 	for i := 0; i < n; i++ {
 		points = append(points, HistoryPoint{
 			Date:     a.Daily.Time[i],
-			TempMax:  a.Daily.TempMax[i],
-			TempMin:  a.Daily.TempMin[i],
-			TempMean: a.Daily.TempMean[i],
-			Precip:   a.Daily.PrecipSum[i],
+			TempMax:  at(a.Daily.TempMax, i),
+			TempMin:  at(a.Daily.TempMin, i),
+			TempMean: at(a.Daily.TempMean, i),
+			Precip:   at(a.Daily.PrecipSum, i),
 		})
 	}
-	return points, name, a.Timezone, nil
+	return points
+}
+
+// HistoryStats 是一段历史天气的汇总统计。
+type HistoryStats struct {
+	Days        int     `json:"days"`
+	MaxTemp     float64 `json:"max_temp"`
+	MaxTempDate string  `json:"max_temp_date"`
+	MinTemp     float64 `json:"min_temp"`
+	MinTempDate string  `json:"min_temp_date"`
+	AvgMean     float64 `json:"avg_mean"`
+	TotalPrecip float64 `json:"total_precip_mm"`
+	RainyDays   int     `json:"rainy_days"`
+}
+
+// summarize 汇总一段历史记录：极值及其日期、平均气温、总降水与雨天数。
+// 空输入返回零值，调用方用 Days==0 判断。
+func summarize(points []HistoryPoint) HistoryStats {
+	var st HistoryStats
+	if len(points) == 0 {
+		return st
+	}
+	st.Days = len(points)
+	st.MaxTemp, st.MaxTempDate = points[0].TempMax, points[0].Date
+	st.MinTemp, st.MinTempDate = points[0].TempMin, points[0].Date
+	var sum float64
+	for _, p := range points {
+		if p.TempMax > st.MaxTemp {
+			st.MaxTemp, st.MaxTempDate = p.TempMax, p.Date
+		}
+		if p.TempMin < st.MinTemp {
+			st.MinTemp, st.MinTempDate = p.TempMin, p.Date
+		}
+		sum += p.TempMean
+		st.TotalPrecip += p.Precip
+		// 气象上常以 0.1mm 作为"有降水"的下限，低于此视作痕量。
+		if p.Precip >= 0.1 {
+			st.RainyDays++
+		}
+	}
+	st.AvgMean = sum / float64(len(points))
+	return st
 }
 
 // httpGetRetry 在 httpGet 基础上增加最多 maxRetry 次重试，缓解偶发网络抖动。
