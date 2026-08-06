@@ -131,6 +131,40 @@ func queryWeather(city string) (*weatherResponse, error) {
 
 // ---------- 辅助函数 ----------
 
+// demoWeather 返回一份内置的样例天气数据，仅用于 -demo 离线模式，
+// 让没有网络时也能完整跑通解析、排版、JSON 输出这套流程。
+func demoWeather(city string) (*weatherResponse, error) {
+	raw := `{
+  "current_condition": [{
+    "temp_C": "26", "temp_F": "79", "FeelsLikeC": "28", "humidity": "65",
+    "weatherDesc": [{"value": "局部多云"}], "windspeedKmph": "12"
+  }],
+  "nearest_area": [{"areaName": [{"value": "` + city + `"}]}],
+  "weather": [
+    {"date": "2026-08-06", "mintempC": "24", "maxtempC": "31",
+     "hourly": [
+       {"time": "0", "tempC": "25", "weatherDesc": [{"value": "晴"}]},
+       {"time": "300", "tempC": "24", "weatherDesc": [{"value": "晴"}]},
+       {"time": "600", "tempC": "25", "weatherDesc": [{"value": "多云"}]},
+       {"time": "900", "tempC": "28", "weatherDesc": [{"value": "局部多云"}]},
+       {"time": "1200", "tempC": "30", "weatherDesc": [{"value": "局部多云"}]},
+       {"time": "1500", "tempC": "31", "weatherDesc": [{"value": "晴"}]},
+       {"time": "1800", "tempC": "29", "weatherDesc": [{"value": "晴"}]},
+       {"time": "2100", "tempC": "27", "weatherDesc": [{"value": "多云"}]}
+     ]},
+    {"date": "2026-08-07", "mintempC": "25", "maxtempC": "33",
+     "hourly": [{"time": "1200", "tempC": "33", "weatherDesc": [{"value": "晴"}]}]},
+    {"date": "2026-08-08", "mintempC": "26", "maxtempC": "34",
+     "hourly": [{"time": "1200", "tempC": "34", "weatherDesc": [{"value": "晴"}]}]}
+  ]
+}`
+	var w weatherResponse
+	if err := json.Unmarshal([]byte(raw), &w); err != nil {
+		return nil, err
+	}
+	return &w, nil
+}
+
 var dayLabels = []string{"今天", "明天", "后天", "大后天"}
 
 func matchedCityName(w *weatherResponse, fallback string) string {
@@ -257,6 +291,7 @@ func main() {
 	hours := flag.Int("hours", 0, "显示今天逐 3 小时预报条数（0=不显示）")
 	asJSON := flag.Bool("json", false, "以 JSON 格式输出（便于程序消费）")
 	out := flag.String("out", "", "把结果写入指定文件（如 result.json），不写则只打印")
+	demo := flag.Bool("demo", false, "离线演示模式：用内置样例数据，不联网也能跑通完整流程")
 	flag.Parse()
 
 	// web 模式：启动图形化网页界面（纯标准库，无需 C 编译器）。
@@ -265,6 +300,42 @@ func main() {
 		if err := StartServer(addr); err != nil {
 			fmt.Fprintf(os.Stderr, "启动 Web 服务失败: %v\n", err)
 			os.Exit(1)
+		}
+		return
+	}
+
+	// demo 模式：直接用内置样例 JSON 解析，方便没有网络时验证程序本身。
+	if *demo {
+		var reports []cityReport
+		cityList := splitCities(*cities)
+		if len(cityList) == 0 {
+			cityList = []string{"北京"}
+		}
+		for _, city := range cityList {
+			w, err := demoWeather(city)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "演示数据错误: %v\n", err)
+				continue
+			}
+			rep := buildReport(city, w, *days, *hours)
+			reports = append(reports, rep)
+			if !*asJSON {
+				printHuman(rep)
+			}
+		}
+		if *asJSON {
+			if err := printJSON(reports); err != nil {
+				fmt.Fprintf(os.Stderr, "生成 JSON 失败: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		if *out != "" {
+			data, _ := json.MarshalIndent(reports, "", "  ")
+			if err := os.WriteFile(*out, data, 0644); err != nil {
+				fmt.Fprintf(os.Stderr, "写文件失败: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("已写入 %s\n", *out)
 		}
 		return
 	}
