@@ -48,11 +48,51 @@ func indexPage(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, indexHTML)
 }
 
+// currentAPI 处理 /api/current?city=北京&days=3&hours=0
+// 复用命令行的解析/排版逻辑，离线可用 demoWeather 兜底。
+func currentAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	city := strings.TrimSpace(r.URL.Query().Get("city"))
+	if city == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "缺少 city 参数"})
+		return
+	}
+	days := 3
+	if d := r.URL.Query().Get("days"); d != "" {
+		fmt.Sscanf(d, "%d", &days)
+	}
+	hours := 0
+	if h := r.URL.Query().Get("hours"); h != "" {
+		fmt.Sscanf(h, "%d", &hours)
+	}
+	if days < 1 {
+		days = 1
+	}
+	if days > 3 {
+		days = 3
+	}
+
+	// 优先实时查询；失败则回退到内置演示数据（保证界面永远有结果）。
+	var wth *weatherResponse
+	var err error
+	if wth, err = queryWeather(city); err != nil {
+		wth, _ = demoWeather(city)
+	}
+	rep := buildReport(city, wth, days, hours)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"city":  rep.City,
+		"demo":  err != nil,
+		"report": rep,
+	})
+}
+
 // StartServer 启动 Web 服务，监听 addr（如 ":8080"）。
 func StartServer(addr string) error {
 	http.HandleFunc("/", indexPage)
 	http.HandleFunc("/api/history", historyAPI)
-	fmt.Printf("天气历史查询界面已启动： http://localhost%s\n", addr)
+	http.HandleFunc("/api/current", currentAPI)
+	fmt.Printf("天气查询界面已启动： http://localhost%s\n", addr)
 	return http.ListenAndServe(addr, nil)
 }
 
@@ -86,6 +126,13 @@ const indexHTML = `<!DOCTYPE html>
   th { background: rgba(255,255,255,.15); }
   .err { color: #ffb3b3; }
   .ok { color: #b9f6ca; }
+  .cur { font-size: 16px; margin-top: 14px; padding: 12px;
+         background: rgba(255,255,255,.12); border-radius: 8px; }
+  .sub2 { margin-top: 12px; opacity: .85; font-size: 13px; }
+  .hours { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .hours span { background: rgba(255,255,255,.1); padding: 6px 10px; border-radius: 8px;
+                font-size: 13px; }
+
 </style>
 </head>
 <body>
@@ -111,6 +158,26 @@ const indexHTML = `<!DOCTYPE html>
     <div id="status"></div>
     <div id="result"></div>
   </div>
+
+  <div class="card" style="margin-top:18px">
+    <div class="row">
+      <div>
+        <label>城市（当前天气）</label>
+        <input id="curCity" value="北京" placeholder="如 北京 / Shanghai">
+      </div>
+      <div style="flex:0 0 140px">
+        <label>预报天数</label>
+        <input id="curDays" type="number" min="1" max="3" value="3">
+      </div>
+      <div style="flex:0 0 140px">
+        <label>逐小时条数</label>
+        <input id="curHours" type="number" min="0" max="8" value="0">
+      </div>
+    </div>
+    <button onclick="queryCurrent()">查询当前天气</button>
+    <div id="curStatus"></div>
+    <div id="curResult"></div>
+  </div>
 </div>
 <script>
 function query() {
@@ -135,6 +202,46 @@ function query() {
                 p.precip_mm.toFixed(1) + '</td></tr>';
       });
       html += '</tbody></table>';
+      result.innerHTML = html;
+    })
+    .catch(e => { status.textContent = '请求失败：' + e; status.className = 'err'; });
+}
+
+function queryCurrent() {
+  const city = document.getElementById('curCity').value.trim();
+  const days = document.getElementById('curDays').value || 3;
+  const hours = document.getElementById('curHours').value || 0;
+  const status = document.getElementById('curStatus');
+  const result = document.getElementById('curResult');
+  status.textContent = '查询中…'; status.className = '';
+  result.innerHTML = '';
+  if (!city) { status.textContent = '请填写城市'; status.className = 'err'; return; }
+  fetch('/api/current?city=' + encodeURIComponent(city) + '&days=' + days + '&hours=' + hours)
+    .then(r => r.json().then(d => ({ok: r.ok, d})))
+    .then(({ok, d}) => {
+      if (!ok) { status.textContent = '出错：' + d.error; status.className = 'err'; return; }
+      if (d.demo) status.textContent = '✅ ' + d.city + '（演示数据，实时查询失败已自动回退）';
+      else status.textContent = '✅ ' + d.city;
+      status.className = 'ok';
+      const c = d.report.current;
+      let html = '<div class="cur">🌡 ' + d.city + '：' + c.desc + ' ' + c.temp_c +
+                 '°C（体感 ' + c.feels_like_c + '°C） 湿度 ' + c.humidity +
+                 '% 风速 ' + c.wind_kmph + ' km/h</div>';
+      if (d.report.hourly_today && d.report.hourly_today.length) {
+        html += '<div class="sub2">今日逐 3 小时：</div><div class="hours">';
+        d.report.hourly_today.forEach(h => {
+          html += '<span>' + h.time + ' ' + h.temp_c + '°C ' + h.desc + '</span>';
+        });
+        html += '</div>';
+      }
+      if (d.report.forecast && d.report.forecast.length) {
+        html += '<table><thead><tr><th>日期</th><th>天气</th><th>最低</th><th>最高</th></tr></thead><tbody>';
+        d.report.forecast.forEach(f => {
+          html += '<tr><td>' + f.label + '(' + f.date + ')</td><td>' + f.desc +
+                  '</td><td>' + f.min_c + '°C</td><td>' + f.max_c + '°C</td></tr>';
+        });
+        html += '</tbody></table>';
+      }
       result.innerHTML = html;
     })
     .catch(e => { status.textContent = '请求失败：' + e; status.className = 'err'; });

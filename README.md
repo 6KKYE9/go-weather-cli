@@ -32,7 +32,10 @@ go build -o weather.exe .
 ./weather.exe -mode web
 ```
 
-启动后打开浏览器访问 **http://localhost:8080**，输入城市与日期范围即可查询历史天气。
+启动后打开浏览器访问 **http://localhost:8080**：
+
+- **当前天气**：输入城市、预报天数、逐小时条数，查询实时天气（实时查询失败时自动回退到内置演示数据，界面始终有结果）。
+- **历史天气**：输入城市与日期范围，查询过去任意日期的天气表格。
 
 ### 2. 命令行版
 
@@ -76,9 +79,19 @@ go-weather-cli/
 ## 代码讲解（给初学者）
 
 - **历史天气**：`history.go` 先用 Geocoding API 把城市名变成经纬度，再查 Archive API。
-- **Web 界面**：`server.go` 用 `net/http` 起服务，`/` 返回内联 HTML 页面，`/api/history` 返回 JSON。
+- **Web 界面**：`server.go` 用 `net/http` 起服务，`/` 返回内联 HTML 页面，`/api/history` 返回历史天气 JSON，`/api/current` 返回当前/预报天气 JSON（复用命令行的 `buildReport` 逻辑，离线可用 `demoWeather` 兜底）。
 - **模式分发**：`main()` 用 `-mode` 决定走 CLI 还是启动 Web 服务。
 - **纯标准库**：本项目刻意不引入 GUI 框架（如 Fyne 需要 C 编译器），用浏览器做界面，零额外依赖。
+
+## 测试
+
+命令行版的核心纯函数（时段换算、城市拆分、描述取值、报告构建）带 `weather_test.go`：
+
+```powershell
+go test ./...
+```
+
+涵盖 `localHour`（UTC→本地近似）、`splitCities`（中英文/多分隔符）、`descOf`、`buildReport`（演示数据天数/逐小时条数钳制）等。
 
 ## 常见问题
 
