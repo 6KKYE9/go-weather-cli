@@ -6,8 +6,6 @@
 - 命令行版：当前天气、多日预报、逐 3 小时、JSON 输出、文件导出
 - 历史天气：查过去任意日期（Open-Meteo 免费接口，无需 Key）
 
-全部用 Go 标准库实现，不需要 C 编译器（如 gcc/MinGW），直接 `go run` 就能跑。
-
 ## 数据来源
 
 | 功能 | 接口 | 是否需要 Key |
@@ -63,18 +61,6 @@ go run . -city 北京,上海 -out result.json
 | `-hours` | 显示今天逐 3 小时预报条数（0=不显示） | `0` |
 | `-json` | 以 JSON 格式输出 | `false` |
 | `-out` | 把结果写入指定文件（JSON 格式） | 空 |
-
-## 项目结构
-
-```
-go-weather-cli/
-├── go.mod      # Go 模块（仅标准库）
-├── main.go     # 命令行版主逻辑 + 模式分发
-├── history.go  # 历史天气数据层（Open-Meteo）
-├── server.go   # Web 界面（net/http + 内联前端）
-├── README.md   # 项目说明
-└── .gitignore  # 忽略编译产物
-```
 
 ## 代码讲解（给初学者）
 
