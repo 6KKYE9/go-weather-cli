@@ -6,15 +6,60 @@ import (
 )
 
 func TestLocalHour(t *testing.T) {
-	cases := map[string]string{
-		"0":   "08:00",
-		"300": "11:00",
-		"900": "17:00",
-		"2100": "05:00",
+	// (utc, offset) -> 本地时间
+	cases := []struct {
+		utc    string
+		offset int
+		want   string
+	}{
+		{"0", 8, "08:00"},
+		{"300", 8, "11:00"},
+		{"900", 8, "17:00"},
+		{"2100", 8, "05:00"},
+		{"0", 0, "00:00"},
+		{"2100", -5, "16:00"},
+		{"0", -8, "16:00"},
+	}
+	for _, c := range cases {
+		if got := localHour(c.utc, c.offset); got != c.want {
+			t.Fatalf("localHour(%q,%d)=%q, want %q", c.utc, c.offset, got, c.want)
+		}
+	}
+}
+
+func TestTzOffsetOf(t *testing.T) {
+	cases := map[string]int{
+		"北京":    8,
+		"Beijing": 8,
+		"上海":    8,
+		"Tokyo":   9,
+		"London":  0,
+		"纽约":    -5,
+		"纽约 ":   -5,
+		"UnknownCity": 8, // 兜底 +8
 	}
 	for in, want := range cases {
-		if got := localHour(in); got != want {
-			t.Fatalf("localHour(%q)=%q, want %q", in, got, want)
+		if got := tzOffsetOf(in); got != want {
+			t.Fatalf("tzOffsetOf(%q)=%d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestValidateRange(t *testing.T) {
+	cases := []struct {
+		start, end string
+		wantErr    bool
+	}{
+		{"2026-07-01", "2026-07-07", false},
+		{"2026-07-07", "2026-07-01", true},  // 结束早于开始
+		{"2026/07/01", "2026-07-07", true},  // 格式错误
+		{"2026-07-01", "bad", true},         // 格式错误
+		{"2026-07-01", "2026-07-01", false}, // 同一天合法
+	}
+	for _, c := range cases {
+		err := validateRange(c.start, c.end)
+		if (err != nil) != c.wantErr {
+			t.Fatalf("validateRange(%q,%q) err=%v, wantErr=%v", c.start, c.end, err, c.wantErr)
 		}
 	}
 }
@@ -56,7 +101,7 @@ func TestBuildReportFromDemo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("demoWeather 报错: %v", err)
 	}
-	rep := buildReport("北京", w, 3, 8)
+	rep := buildReport("北京", w, 3, 8, 8)
 	if rep.City != "北京" {
 		t.Fatalf("城市应为 北京, got %q", rep.City)
 	}
@@ -76,10 +121,10 @@ func TestBuildReportFromDemo(t *testing.T) {
 
 func TestBuildReportDaysClamp(t *testing.T) {
 	w, _ := demoWeather("上海")
-	if rep := buildReport("上海", w, 99, 0); len(rep.Forecast) != 3 {
+	if rep := buildReport("上海", w, 99, 0, 8); len(rep.Forecast) != 3 {
 		t.Fatalf("days 超界应夹紧到 3, got %d", len(rep.Forecast))
 	}
-	if rep := buildReport("上海", w, 0, 0); len(rep.Forecast) != 0 {
+	if rep := buildReport("上海", w, 0, 0, 8); len(rep.Forecast) != 0 {
 		t.Fatalf("days=0 应返回 0 条预报, got %d", len(rep.Forecast))
 	}
 }

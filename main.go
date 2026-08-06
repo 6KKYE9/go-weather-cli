@@ -188,13 +188,47 @@ func dayLabel(i int, date string) string {
 	return date
 }
 
-// localHour 把 wttr.in 的 UTC 时段（如 "300"=03:00）转换成带"+8"提示的字符串。
-// 注：wttr.in 的 time 字段为 UTC，这里简单加 8 小时并取模 24 近似北京时间。
-func localHour(utc string) string {
+// localHour 把 wttr.in 的 UTC 时段（如 "300"=03:00 UTC）按指定时区偏移 offset（小时）
+// 转换成当地时间字符串。offset 由调用方根据城市所在时区传入（如北京为 +8）。
+func localHour(utc string, offset int) string {
 	h := 0
 	fmt.Sscanf(utc, "%d", &h)
-	h = (h/100 + 8) % 24
+	h = (h/100 + offset) % 24
+	if h < 0 {
+		h += 24
+	}
 	return fmt.Sprintf("%02d:00", h)
+}
+
+// tzOffsetOf 根据城市名（中文或英文）估算相对 UTC 的时区偏移小时数。
+// 覆盖常见城市；查不到时兜底返回 +8（北京时间），保证逐小时时段显示合理。
+func tzOffsetOf(city string) int {
+	switch strings.ToLower(strings.TrimSpace(city)) {
+	case "北京", "beijing", "上海", "shanghai", "广州", "guangzhou",
+		"深圳", "shenzhen", "成都", "chengdu", "重庆", "chongqing",
+		"杭州", "hangzhou", "武汉", "wuhan", "西安", "xian", "xi'an",
+		"香港", "hong kong", "台北", "taipei", "singapore", "新加坡":
+		return 8
+	case "东京", "tokyo", "首尔", "seoul":
+		return 9
+	case "曼谷", "bangkok", "雅加达", "jakarta":
+		return 7
+	case "新德里", "new delhi", "孟买", "mumbai", "kolkata":
+		return 5
+	case "莫斯科", "moscow":
+		return 3
+	case "伦敦", "london", "里斯本", "lisbon":
+		return 0
+	case "巴黎", "paris", "柏林", "berlin", "罗马", "rome", "马德里", "madrid":
+		return 1
+	case "纽约", "new york", "多伦多", "toronto", "华盛顿", "washington":
+		return -5
+	case "洛杉矶", "los angeles", "旧金山", "san francisco", "seattle":
+		return -8
+	case "悉尼", "sydney", "墨尔本", "melbourne":
+		return 10
+	}
+	return 8
 }
 
 func splitCities(s string) []string {
@@ -210,7 +244,8 @@ func splitCities(s string) []string {
 }
 
 // buildReport 把原始响应转换成给 JSON 模式用的精简结构。
-func buildReport(city string, w *weatherResponse, days, hours int) cityReport {
+// tzOffset 为城市所在时区相对 UTC 的偏移小时数（如北京 +8），用于逐小时时段换算。
+func buildReport(city string, w *weatherResponse, days, hours, tzOffset int) cityReport {
 	c := w.CurrentCondition[0]
 	r := cityReport{
 		City: matchedCityName(w, city),
@@ -244,7 +279,7 @@ func buildReport(city string, w *weatherResponse, days, hours int) cityReport {
 				break
 			}
 			r.HourlyToday = append(r.HourlyToday, hourReport{
-				Time:  localHour(hh.Time),
+				Time:  localHour(hh.Time, tzOffset),
 				TempC: hh.TempC,
 				Desc:  descOf(hh.WeatherDesc),
 			})
@@ -317,9 +352,9 @@ func main() {
 				fmt.Fprintf(os.Stderr, "演示数据错误: %v\n", err)
 				continue
 			}
-			rep := buildReport(city, w, *days, *hours)
-			reports = append(reports, rep)
-			if !*asJSON {
+		rep := buildReport(city, w, *days, *hours, tzOffsetOf(city))
+		reports = append(reports, rep)
+		if !*asJSON {
 				printHuman(rep)
 			}
 		}
@@ -360,7 +395,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "查询 %q 失败: %v\n", city, err)
 			continue
 		}
-		rep := buildReport(city, w, *days, *hours)
+		rep := buildReport(city, w, *days, *hours, tzOffsetOf(city))
 		reports = append(reports, rep)
 		if !*asJSON {
 			printHuman(rep)

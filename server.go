@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // historyAPI 处理 /api/history?city=北京&start=2026-07-01&end=2026-07-07
@@ -27,7 +28,7 @@ func historyAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	points, name, err := fetchHistory(city, start, end)
+	points, name, tz, err := fetchHistory(city, start, end)
 	if err != nil {
 		w.WriteHeader(http.StatusBadGateway)
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -35,10 +36,11 @@ func historyAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"city":   name,
-		"start":  start,
-		"end":    end,
-		"points": points,
+		"city":    name,
+		"timezone": tz,
+		"start":   start,
+		"end":     end,
+		"points":  points,
 	})
 }
 
@@ -79,7 +81,15 @@ func currentAPI(w http.ResponseWriter, r *http.Request) {
 	if wth, err = queryWeather(city); err != nil {
 		wth, _ = demoWeather(city)
 	}
-	rep := buildReport(city, wth, days, hours)
+	// 用 Open-Meteo 地理编码推断城市所在时区，让逐小时时段更准。
+	offset := tzOffsetOf(city)
+	if _, _, tz, gerr := geocode(city); gerr == nil && tz != "" {
+		if loc, lerr := time.LoadLocation(tz); lerr == nil {
+			_, offSec := time.Now().In(loc).Zone()
+			offset = offSec / 3600
+		}
+	}
+	rep := buildReport(city, wth, days, hours, offset)
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"city":  rep.City,
 		"demo":  err != nil,

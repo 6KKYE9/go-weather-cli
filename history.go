@@ -29,7 +29,8 @@ type geoResult struct {
 
 // archiveResult 是 Archive（历史天气）API 返回的结构。
 type archiveResult struct {
-	Daily struct {
+	Timezone string `json:"timezone"`
+	Daily    struct {
 		Time        []string  `json:"time"`
 		TempMax     []float64 `json:"temperature_2m_max"`
 		TempMin     []float64 `json:"temperature_2m_min"`
@@ -45,6 +46,24 @@ type HistoryPoint struct {
 	TempMin  float64 `json:"temp_min"`
 	TempMean float64 `json:"temp_mean"`
 	Precip   float64 `json:"precip_mm"`
+}
+
+// validateRange 校验 [start, end] 日期范围是否合法。
+// 要求格式均为 "2006-01-02"，且 start <= end。
+func validateRange(start, end string) error {
+	const layout = "2006-01-02"
+	s, err := time.Parse(layout, start)
+	if err != nil {
+		return fmt.Errorf("开始日期格式应为 %s，收到 %q", layout, start)
+	}
+	e, err := time.Parse(layout, end)
+	if err != nil {
+		return fmt.Errorf("结束日期格式应为 %s，收到 %q", layout, end)
+	}
+	if e.Before(s) {
+		return fmt.Errorf("结束日期 %q 不能早于开始日期 %q", end, start)
+	}
+	return nil
 }
 
 // geocode 把城市名转换成经纬度与匹配到的地名。
@@ -67,25 +86,32 @@ func geocode(city string) (lat, lon float64, name string, err error) {
 }
 
 // fetchHistory 查询指定城市在 [start, end] 日期范围内的历史天气。
-// start/end 格式 "2006-01-02"。
-func fetchHistory(city, start, end string) ([]HistoryPoint, string, error) {
+// start/end 格式 "2006-01-02"。返回历史记录、匹配到的城市名、该城市所在时区名。
+func fetchHistory(city, start, end string) ([]HistoryPoint, string, string, error) {
+	if err := validateRange(start, end); err != nil {
+		return nil, "", "", err
+	}
+
 	lat, lon, name, err := geocode(city)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 
 	api := fmt.Sprintf(
 		"https://archive-api.open-meteo.com/v1/archive?latitude=%f&longitude=%f&start_date=%s&end_date=%s&daily=temperature_2m_max,temperature_2m_min,temperature_2m_mean,precipitation_sum",
 		lat, lon, start, end)
 
-	body, err := httpGet(api)
+	body, err := httpGetRetry(api, 3)
 	if err != nil {
-		return nil, name, err
+		return nil, name, "", err
 	}
 
 	var a archiveResult
 	if err := json.Unmarshal(body, &a); err != nil {
-		return nil, name, fmt.Errorf("解析历史天气失败: %w", err)
+		return nil, name, "", fmt.Errorf("解析历史天气失败: %w", err)
+	}
+	if len(a.Daily.Time) == 0 {
+		return nil, name, a.Timezone, fmt.Errorf("该日期范围内没有历史天气数据（可能接口未覆盖）")
 	}
 
 	n := len(a.Daily.Time)
@@ -99,7 +125,21 @@ func fetchHistory(city, start, end string) ([]HistoryPoint, string, error) {
 			Precip:   a.Daily.PrecipSum[i],
 		})
 	}
-	return points, name, nil
+	return points, name, a.Timezone, nil
+}
+
+// httpGetRetry 在 httpGet 基础上增加最多 maxRetry 次重试，缓解偶发网络抖动。
+func httpGetRetry(apiURL string, maxRetry int) ([]byte, error) {
+	var lastErr error
+	for attempt := 1; attempt <= maxRetry; attempt++ {
+		body, err := httpGet(apiURL)
+		if err == nil {
+			return body, nil
+		}
+		lastErr = err
+		time.Sleep(time.Duration(attempt) * 400 * time.Millisecond)
+	}
+	return nil, lastErr
 }
 
 // httpGet 发起带超时的 GET 请求并返回完整响应体。
