@@ -9,3 +9,5 @@ Thumbs.db
 # 测试/运行产物（导出文件）
 result.json
 *.json
+
+_*.txt
