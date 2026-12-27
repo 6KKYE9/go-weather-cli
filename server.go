@@ -103,7 +103,8 @@ func StartServer(addr string) error {
 	http.HandleFunc("/api/history", historyAPI)
 	http.HandleFunc("/api/current", currentAPI)
 	fmt.Printf("天气查询界面已启动： http://localhost%s\n", addr)
-	return http.ListenAndServe(addr, nil)
+	srv := &http.Server{Addr: addr, ReadHeaderTimeout: 10 * time.Second}
+	return srv.ListenAndServe()
 }
 
 // indexHTML 是前端页面。纯原生 JS，调用 /api/history 渲染表格。
