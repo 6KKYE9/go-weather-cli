@@ -60,7 +60,7 @@ type weatherResponse struct {
 
 // 给 JSON 模式用的精简输出结构（只暴露关键字段，便于消费）。
 type cityReport struct {
-	City        string `json:"city"`
+	City        string        `json:"city"`
 	Current     currentReport `json:"current"`
 	Forecast    []dayReport   `json:"forecast"`
 	HourlyToday []hourReport  `json:"hourly_today,omitempty"`
@@ -174,7 +174,9 @@ func matchedCityName(w *weatherResponse, fallback string) string {
 	return fallback
 }
 
-func descOf(descs []struct{ Value string `json:"value"` }) string {
+func descOf(descs []struct {
+	Value string `json:"value"`
+}) string {
 	if len(descs) > 0 {
 		return descs[0].Value
 	}
@@ -443,9 +445,9 @@ func main() {
 				fmt.Fprintf(os.Stderr, "演示数据错误: %v\n", err)
 				continue
 			}
-		rep := buildReport(city, w, *days, *hours, tzOffsetOf(city))
-		reports = append(reports, rep)
-		if !*asJSON {
+			rep := buildReport(city, w, *days, *hours, tzOffsetOf(city))
+			reports = append(reports, rep)
+			if !*asJSON {
 				printHuman(rep)
 			}
 		}

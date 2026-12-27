@@ -31,13 +31,13 @@ func TestLocalHour(t *testing.T) {
 
 func TestTzOffsetOf(t *testing.T) {
 	cases := map[string]int{
-		"北京":    8,
-		"Beijing": 8,
-		"上海":    8,
-		"Tokyo":   9,
-		"London":  0,
-		"纽约":    -5,
-		"纽约 ":   -5,
+		"北京":          8,
+		"Beijing":     8,
+		"上海":          8,
+		"Tokyo":       9,
+		"London":      0,
+		"纽约":          -5,
+		"纽约 ":         -5,
 		"UnknownCity": 8, // 兜底 +8
 	}
 	for in, want := range cases {
@@ -93,7 +93,9 @@ func TestDescOf(t *testing.T) {
 	if got := descOf(nil); got != "-" {
 		t.Fatalf("descOf(nil)=%q, want -", got)
 	}
-	if got := descOf([]struct{ Value string `json:"value"` }{{Value: "晴"}}); got != "晴" {
+	if got := descOf([]struct {
+		Value string `json:"value"`
+	}{{Value: "晴"}}); got != "晴" {
 		t.Fatalf("descOf=%q, want 晴", got)
 	}
 }

@@ -31,11 +31,11 @@ type geoResult struct {
 type archiveResult struct {
 	Timezone string `json:"timezone"`
 	Daily    struct {
-		Time        []string  `json:"time"`
-		TempMax     []float64 `json:"temperature_2m_max"`
-		TempMin     []float64 `json:"temperature_2m_min"`
-		TempMean    []float64 `json:"temperature_2m_mean"`
-		PrecipSum   []float64 `json:"precipitation_sum"`
+		Time      []string  `json:"time"`
+		TempMax   []float64 `json:"temperature_2m_max"`
+		TempMin   []float64 `json:"temperature_2m_min"`
+		TempMean  []float64 `json:"temperature_2m_mean"`
+		PrecipSum []float64 `json:"precipitation_sum"`
 	} `json:"daily"`
 }
 

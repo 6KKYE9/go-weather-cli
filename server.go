@@ -36,11 +36,11 @@ func historyAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"city":    name,
+		"city":     name,
 		"timezone": tz,
-		"start":   start,
-		"end":     end,
-		"points":  points,
+		"start":    start,
+		"end":      end,
+		"points":   points,
 	})
 }
 
@@ -91,8 +91,8 @@ func currentAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	rep := buildReport(city, wth, days, hours, offset)
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"city":  rep.City,
-		"demo":  err != nil,
+		"city":   rep.City,
+		"demo":   err != nil,
 		"report": rep,
 	})
 }
